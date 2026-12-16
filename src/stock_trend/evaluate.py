@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import warnings
 from pathlib import Path
 
 import joblib
@@ -29,6 +31,28 @@ def load_model_artifacts(output_dir: Path) -> tuple[object, list[str]]:
     return model, feature_columns
 
 
+def check_split(output_dir: Path, dataset, config: dict) -> dict:
+    """Keep older exports readable, but do not attribute purged validation to them."""
+    path = output_dir / "train_meta.yaml"
+    meta = yaml.safe_load(path.read_text(encoding="utf8")) if path.is_file() else {}
+    audit = meta.get("split_audit") or {}
+    if not audit.get("train_label_end"):
+        warnings.warn("旧模型缺少标签截止日。请重新训练后再使用样本外结论。", stacklevel=2)
+        return {"status": "unverified_legacy"}
+    if (
+        meta.get("symbol") != config["symbol"]
+        or meta.get("label") != config["label"]
+        or meta.get("model_sha256")
+        != hashlib.sha256((output_dir / "model.pkl").read_bytes()).hexdigest()
+        or dataset.train_label_end is None
+        or audit["train_label_end"] != dataset.train_label_end.isoformat()
+        or audit.get("test_start") != dataset.test_dates.iloc[0].isoformat()
+        or dataset.train_label_end >= dataset.test_dates.iloc[0]
+    ):
+        raise ValueError("Saved model and current split disagree. Retrain before evaluation.")
+    return {"status": "verified_boundary", **audit}
+
+
 def evaluate_model(model, X_test, y_test) -> dict:
     """Run predictions and return structured evaluation metrics."""
     y_pred = model.predict(X_test)
@@ -51,6 +75,7 @@ def save_eval_report(output_dir: Path, metrics: dict, config: dict) -> Path:
         "start_date": config["start_date"],
         "end_date": config["end_date"],
         "test_samples": metrics["test_samples"],
+        "split_audit": metrics.get("split_audit"),
         "accuracy": metrics["accuracy"],
         "confusion_matrix": metrics["confusion_matrix"],
         "classification_report": metrics["classification_report"],
@@ -78,7 +103,9 @@ def run_evaluation(config: dict, output_dir: Path | None = None) -> dict:
         )
 
     X_test = dataset.X_test[saved_columns]
+    audit = check_split(out, dataset, config)
     metrics = evaluate_model(model, X_test, dataset.y_test)
+    metrics["split_audit"] = audit
     save_eval_report(out, metrics, config)
     return metrics
 

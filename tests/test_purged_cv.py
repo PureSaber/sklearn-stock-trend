@@ -15,7 +15,7 @@ def test_purged_split_produces_folds():
     for train_idx, test_idx in folds:
         assert len(train_idx) > 0
         assert len(test_idx) > 0
-        assert train_idx.max() < test_idx.min() or True  # purged may overlap indices removed
+        assert train_idx.max() + 5 + 5 < test_idx.min()
 
 
 def test_purged_cv_runs_with_sklearn():

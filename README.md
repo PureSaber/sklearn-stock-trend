@@ -1,5 +1,13 @@
 # Scikit-Learn Stock Trend
 
+## 如何判断测试结果有没有用到未来价格
+
+先检查 train_meta.yaml 的 split_audit，滚动评估看 walkforward_summary.yaml 中每一折的记录。train_label_end 必须严格早于 test_start。purged_rows 是为满足这个条件移走的训练行数。预测未来 5 日涨跌时，训练集末尾的样本可能需要测试期价格才能计算标签。
+
+调参只用验证窗口之前的数据，隔离长度至少覆盖 forward_days。purged 模式在此基础上再留出 embargo_days 行。启用概率阈值搜索时，先为阈值单独留出验证集，搜索完成后才用完整的外层训练集重新拟合。导出信号沿用每一折已训练的模型。
+
+缺少训练截止记录的旧模型标记为 unverified_legacy。可以查阅旧结果，要重新确认样本外表现，请在新输出目录重新训练并复跑评估。verified_boundary 仅表示所检查的模型和日期边界相符，仍需另查数据版本、复权处理、交易假设及选股偏差。
+
 使用传统机器学习模型预测股票涨跌：构建技术指标特征，定义未来 N 日涨跌标签，用随机森林等模型训练与评估。
 
 > 参考思路：[PureSaber/Stock-Trend-Forecast-SKL](https://github.com/PureSaber/Stock-Trend-Forecast-SKL)

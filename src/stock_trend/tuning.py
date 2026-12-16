@@ -28,10 +28,12 @@ def run_tuning(
         tscv = PurgedTimeSeriesSplit(
             n_splits=n_splits,
             label_horizon=int(tuning_cfg.get("label_horizon", 5)),
-            embargo_days=int(tuning_cfg.get("embargo_days", 5)),
+            embargo_days=tuning_cfg.get("embargo_days", 5),
         )
+    elif cv_mode == "timeseries":
+        tscv = TimeSeriesSplit(n_splits=n_splits, gap=tuning_cfg.get("label_horizon", 5))
     else:
-        tscv = TimeSeriesSplit(n_splits=n_splits)
+        raise ValueError("Expected purged or timeseries CV")
 
     search = GridSearchCV(
         build_estimator(model_type, random_state),

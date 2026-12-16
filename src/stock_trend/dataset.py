@@ -21,6 +21,8 @@ class DatasetSplit:
     feature_columns: list[str]
     ohlcv: pd.DataFrame
     test_dates: pd.Series
+    train_label_end: pd.Timestamp | None = None
+    purged_rows: int = 0
 
 
 def build_labeled_frame(ohlcv: pd.DataFrame, config: dict) -> pd.DataFrame:
@@ -28,6 +30,11 @@ def build_labeled_frame(ohlcv: pd.DataFrame, config: dict) -> pd.DataFrame:
     label_cfg = config["label"]
     feature_cfg = config.get("features", {})
 
+    ohlcv = ohlcv.copy()
+    dates = pd.to_datetime(ohlcv["date"], errors="raise")
+    if dates.isna().any() or dates.duplicated().any() or not dates.is_monotonic_increasing:
+        raise ValueError("OHLCV dates must be unique and chronological")
+    ohlcv["date"] = dates
     featured = build_features(ohlcv, feature_cfg=feature_cfg)
     labels = make_labels(
         ohlcv.set_index("date")["close"],
@@ -35,6 +42,8 @@ def build_labeled_frame(ohlcv: pd.DataFrame, config: dict) -> pd.DataFrame:
         threshold=label_cfg.get("threshold", 0.0),
     ).reset_index()
 
+    # Keep the actual endpoint before feature warmup and missing rows are removed.
+    labels["label_end"] = dates.shift(-label_cfg["forward_days"]).to_numpy()
     merged = featured.merge(labels, on="date", how="inner")
     feature_cols = get_feature_columns(merged)
     return merged.dropna(subset=feature_cols + ["label"]).reset_index(drop=True)
@@ -56,8 +65,16 @@ def time_series_split(
             "try a shorter test window or more history."
         )
 
+    if not frame.date.is_monotonic_increasing or frame.date.duplicated().any():
+        raise ValueError("Split requires ordered unique dates")
     train = frame.iloc[:split_idx]
     test = frame.iloc[split_idx:]
+    if "label_end" in frame:
+        if "label_end" in feature_columns or train.label_end.isna().any():
+            raise ValueError("Label endpoints must be complete and excluded from features")
+        train = train.loc[train.label_end < test.date.iloc[0]]
+        if train.empty:
+            raise ValueError("No training rows remain after label purging")
     return (
         train[feature_columns],
         test[feature_columns],
@@ -90,4 +107,6 @@ def prepare_dataset(config: dict, cache_dir: Path | None = None) -> DatasetSplit
         feature_columns=feature_columns,
         ohlcv=ohlcv,
         test_dates=test_dates,
+        train_label_end=frame.loc[X_train.index, "label_end"].max(),
+        purged_rows=len(frame) - len(X_train) - len(X_test),
     )
