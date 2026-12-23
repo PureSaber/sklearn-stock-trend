@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-NON_FEATURE_COLUMNS = {"date", "open", "high", "low", "close", "volume", "label"}
+NON_FEATURE_COLUMNS = {"date", "open", "high", "low", "close", "volume", "label", "label_end"}
 
 
 def get_feature_columns(df: pd.DataFrame) -> list[str]:

@@ -21,6 +21,7 @@ from stock_trend.data import load_or_fetch, load_or_fetch_benchmark
 from stock_trend.dataset import build_labeled_frame
 from stock_trend.features import get_feature_columns
 from stock_trend.models import get_model
+from stock_trend.purged_cv import tuning_options
 from stock_trend.report import write_html_report
 from stock_trend.signals import build_signal_frame as build_proba_frame
 from stock_trend.signals import default_signals_path, export_proba_signals
@@ -32,7 +33,7 @@ def run_walkforward(config: dict, output_dir: Path | None = None) -> dict:
     base = output_dir or Path(config.get("output_dir", "outputs"))
     out = base / "walkforward"
     wf_cfg = config.get("walkforward", {})
-    tuning_cfg = config.get("tuning", {})
+    tuning_cfg = tuning_options(config)
     backtest_cfg = config.get("backtest", {})
     model_cfg = dict(config["model"])
 
@@ -53,16 +54,23 @@ def run_walkforward(config: dict, output_dir: Path | None = None) -> dict:
     dates = frame["date"].reset_index(drop=True)
 
     tscv = TimeSeriesSplit(n_splits=n_splits)
+    proba_parts: list[pd.DataFrame] = []
     oos_parts: list[pd.DataFrame] = []
     fold_metrics: list[dict] = []
 
     for fold, (train_idx, test_idx) in enumerate(tscv.split(X)):
-        if len(train_idx) < min_train_size:
+        test_start = dates.iloc[test_idx[0]]
+        valid = frame.label_end.iloc[train_idx] < test_start
+        purged = int((~valid).sum())
+        train_idx = train_idx[valid.to_numpy()]
+        if not len(train_idx) or len(train_idx) < min_train_size:
             continue
 
         fold_model_cfg = dict(model_cfg)
         fold_info: dict = {
             "fold": fold,
+            "train_label_end": frame.label_end.iloc[train_idx].max().strftime("%Y-%m-%d"),
+            "purged_rows": purged,
             "train_size": len(train_idx),
             "test_size": len(test_idx),
         }
@@ -87,9 +95,19 @@ def run_walkforward(config: dict, output_dir: Path | None = None) -> dict:
         fold_info["test_start"] = str(fold_dates.iloc[0].date())
         fold_info["test_end"] = str(fold_dates.iloc[-1].date())
 
-        oos_parts.append(
-            pd.DataFrame({"date": fold_dates, "signal": preds, "fold": fold})
-        )
+        oos_parts.append(pd.DataFrame({"date": fold_dates, "signal": preds, "fold": fold}))
+        if config.get("signals", {}).get("export", False):
+            proba_parts.append(
+                build_proba_frame(
+                    fold_dates,
+                    config["symbol"],
+                    model,
+                    X_test_fold,
+                    backtest_cfg,
+                    model_type=fold_model_cfg["type"],
+                    fold=fold,
+                )
+            )
         fold_metrics.append(fold_info)
 
     if not oos_parts:
@@ -101,36 +119,8 @@ def run_walkforward(config: dict, output_dir: Path | None = None) -> dict:
     oos = pd.concat(oos_parts, ignore_index=True).drop_duplicates(subset=["date"], keep="last")
     oos = oos.sort_values("date").reset_index(drop=True)
 
-    signals_cfg = config.get("signals", {})
-    if signals_cfg.get("export", False) and oos_parts:
-        proba_parts: list[pd.DataFrame] = []
-        for fold, (train_idx, test_idx) in enumerate(tscv.split(X)):
-            if len(train_idx) < min_train_size:
-                continue
-            fold_model_cfg = dict(model_cfg)
-            if tune_per_fold and tuning_cfg.get("enabled", False):
-                best_params, _ = run_tuning(
-                    X.iloc[train_idx], y.iloc[train_idx], tuning_cfg, fold_model_cfg
-                )
-                fold_model_cfg.update(best_params)
-            model = get_model(fold_model_cfg["type"], fold_model_cfg)
-            model.fit(X.iloc[train_idx], y.iloc[train_idx])
-            proba_parts.append(
-                build_proba_frame(
-                    dates.iloc[test_idx],
-                    config["symbol"],
-                    model,
-                    X.iloc[test_idx],
-                    backtest_cfg,
-                    model_type=fold_model_cfg["type"],
-                    fold=fold,
-                )
-            )
-        if proba_parts:
-            export_proba_signals(
-                pd.concat(proba_parts, ignore_index=True),
-                default_signals_path(out / "walkforward"),
-            )
+    if proba_parts:
+        export_proba_signals(pd.concat(proba_parts, ignore_index=True), default_signals_path(out))
 
     benchmark_df = None
     benchmark_symbol = backtest_cfg.get("benchmark")

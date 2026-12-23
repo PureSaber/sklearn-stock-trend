@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ from sklearn.metrics import accuracy_score, classification_report
 from stock_trend.config import load_config
 from stock_trend.dataset import prepare_dataset
 from stock_trend.models import get_model
+from stock_trend.purged_cv import tuning_options
 from stock_trend.signals import build_signal_frame, default_signals_path, export_proba_signals
 from stock_trend.symbol_tuning import tune_proba_threshold
 from stock_trend.tuning import run_tuning
@@ -59,6 +61,9 @@ def save_training_artifacts(
         "test_samples": metrics["test_samples"],
         "train_accuracy": metrics["train_accuracy"],
         "test_accuracy": metrics["test_accuracy"],
+        "split_audit": metrics.get("split_audit"),
+        "model_sha256": hashlib.sha256((output_dir / "model.pkl").read_bytes()).hexdigest(),
+        "label": config["label"],
         "trained_at": datetime.now(timezone.utc).isoformat(),
     }
     if metrics.get("optimal_proba_threshold") is not None:
@@ -74,37 +79,31 @@ def save_training_artifacts(
 def run_training(config: dict, output_dir: Path | None = None) -> dict:
     """Train model, save artifacts, and return metrics."""
     model_cfg = dict(config["model"])
-    tuning_cfg = config.get("tuning", {})
+    tuning_cfg = tuning_options(config)
     out = output_dir or Path(config.get("output_dir", "outputs"))
 
     dataset = prepare_dataset(config)
 
-    tuning_best_params = None
-    tuning_best_score = None
-    if tuning_cfg.get("enabled", False):
-        tuning_best_params, tuning_best_score = run_tuning(
-            dataset.X_train,
-            dataset.y_train,
-            tuning_cfg,
-            model_cfg,
-        )
-        model_cfg.update(tuning_best_params)
-
-    model = get_model(model_cfg["type"], model_cfg)
-
-    symbol_tune_cfg = config.get("symbol_tuning", {})
-    optimal_proba_threshold = None
-    proba_threshold_score = None
     X_train, y_train = dataset.X_train, dataset.y_train
+    symbol_tune_cfg = config.get("symbol_tuning", {})
+    tune_threshold = symbol_tune_cfg.get("tune_proba_threshold", False)
+    optimal_proba_threshold = proba_threshold_score = None
+    X_fit, y_fit = X_train, y_train
+    if tune_threshold:
+        split_idx = int(len(X_train) * (1 - symbol_tune_cfg.get("val_ratio", 0.2)))
+        fit_end = split_idx - config["label"]["forward_days"]
+        if fit_end < 1 or split_idx >= len(X_train):
+            raise ValueError("Not enough data after purging threshold validation labels")
+        X_fit, X_val = X_train.iloc[:fit_end], X_train.iloc[split_idx:]
+        y_fit, y_val = y_train.iloc[:fit_end], y_train.iloc[split_idx:]
 
-    if symbol_tune_cfg.get("tune_proba_threshold", False):
-        val_ratio = symbol_tune_cfg.get("val_ratio", 0.2)
-        split_idx = int(len(X_train) * (1 - val_ratio))
-        if split_idx < 1 or split_idx >= len(X_train):
-            raise ValueError("symbol_tuning.val_ratio leaves no train or validation samples")
-
-        X_fit, X_val = X_train.iloc[:split_idx], X_train.iloc[split_idx:]
-        y_fit, y_val = y_train.iloc[:split_idx], y_train.iloc[split_idx:]
+    # Reserve threshold validation before selecting hyperparameters.
+    tuning_best_params = tuning_best_score = None
+    if tuning_cfg.get("enabled", False):
+        tuning_best_params, tuning_best_score = run_tuning(X_fit, y_fit, tuning_cfg, model_cfg)
+        model_cfg.update(tuning_best_params)
+    model = get_model(model_cfg["type"], model_cfg)
+    if tune_threshold:
         model.fit(X_fit, y_fit)
 
         optimal_proba_threshold, proba_threshold_score = tune_proba_threshold(
@@ -125,6 +124,14 @@ def run_training(config: dict, output_dir: Path | None = None) -> dict:
     test_accuracy = accuracy_score(dataset.y_test, y_test_pred)
 
     metrics = {
+        "split_audit": {
+            "train_label_end": dataset.train_label_end.isoformat()
+            if dataset.train_label_end is not None
+            else None,
+            "test_start": pd.Timestamp(dataset.test_dates.iloc[0]).isoformat(),
+            "purged_rows": dataset.purged_rows,
+            "threshold_fit_rows": len(X_fit) if tune_threshold else None,
+        },
         "train_samples": len(dataset.X_train),
         "test_samples": len(dataset.X_test),
         "train_accuracy": float(train_accuracy),
@@ -134,9 +141,7 @@ def run_training(config: dict, output_dir: Path | None = None) -> dict:
         "optimal_proba_threshold": optimal_proba_threshold,
         "proba_threshold_score": proba_threshold_score,
         "feature_count": len(dataset.feature_columns),
-        "classification_report_text": classification_report(
-            dataset.y_test, y_test_pred, digits=4
-        ),
+        "classification_report_text": classification_report(dataset.y_test, y_test_pred, digits=4),
     }
     save_training_artifacts(out, model, dataset.feature_columns, config, metrics)
 
@@ -175,7 +180,9 @@ def main() -> None:
 
     if metrics.get("tuning_best_params"):
         print(f"CV best params: {metrics['tuning_best_params']}")
-        print(f"CV best score ({tuning_cfg.get('scoring', 'f1_macro')}): {metrics['tuning_best_score']:.4f}")
+        print(
+            f"CV best score ({tuning_cfg.get('scoring', 'f1_macro')}): {metrics['tuning_best_score']:.4f}"
+        )
 
     if metrics.get("optimal_proba_threshold") is not None:
         print(

@@ -12,7 +12,7 @@ import yaml
 from stock_trend.config import load_config
 from stock_trend.data import load_or_fetch_benchmark
 from stock_trend.dataset import prepare_dataset
-from stock_trend.evaluate import load_model_artifacts
+from stock_trend.evaluate import check_split, load_model_artifacts
 from stock_trend.metrics import compute_performance_metrics
 from stock_trend.report import write_html_report
 from stock_trend.retail_backtest import run_retail_backtest
@@ -106,6 +106,7 @@ def run_backtest(config: dict, output_dir: Path | None = None) -> dict:
     backtest_cfg = config.get("backtest", {})
     model, saved_columns = load_model_artifacts(out)
     dataset = prepare_dataset(config)
+    audit = check_split(out, dataset, config)
 
     if saved_columns != dataset.feature_columns:
         raise ValueError(
@@ -184,6 +185,7 @@ def run_backtest(config: dict, output_dir: Path | None = None) -> dict:
         save_equity_plot(equity, out / "backtest_equity.png")
 
     summary = {
+        "split_audit": audit,
         "symbol": config["symbol"],
         "signal_mode": backtest_cfg.get("signal_mode", "hard"),
         "proba_threshold": backtest_cfg.get("proba_threshold"),

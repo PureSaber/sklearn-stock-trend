@@ -53,8 +53,14 @@ def test_walkforward_tune_per_fold(tmp_path, monkeypatch):
         "walkforward": {"n_splits": 3, "min_train_size": 80, "tune_per_fold": True},
     }
 
+    config["signals"] = {"export": True}
     result = run_walkforward(config, tmp_path / "outputs")
 
-    assert len(tune_calls) > 0
+    assert len(tune_calls) == len(result["summary"]["folds"]) > 0
+    for fold in result["summary"]["folds"]:
+        assert fold["train_label_end"] < fold["test_start"]
+        assert fold["purged_rows"] == 5
+    exported = pd.read_parquet(tmp_path / "outputs/walkforward/proba_signals.parquet")
+    assert exported.signal.tolist() == result["oos"].signal.tolist()
     assert result["summary"]["tune_per_fold"] is True
     assert "tuning_best_params" in result["summary"]["folds"][0]
