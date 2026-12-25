@@ -57,6 +57,8 @@ sklearn-stock-trend/
 
 ## 快速开始
 
+股票行情和基准数据按代码、起止日期分别缓存到 `DATA_DIR` 指定的目录，默认目录为 `./data`。缓存未命中时通过 AKShare 获取数据。离线评估时，按测试区间准备基准缓存。即使已有全样本文件，起止日期不同也会触发下载。
+
 ```bash
 python -m venv .venv
 .venv\Scripts\activate
@@ -123,7 +125,7 @@ pytest -q
 | `tuning.cv_mode` | `timeseries` 或 `purged`（推荐，配合 `label_horizon`） |
 | `signals.export` | 是否导出概率信号 Parquet |
 | `backtest.retail_mode` | 启用离散整手 + T+1 散户回测 |
-| `backtest.proba_threshold` | 概率信号阈值（实验最优约 `0.65`） |
+| `backtest.proba_threshold` | 概率信号阈值（`configs/default.yaml` 默认值为 `0.65`） |
 | `backtest.commission_rate` | 单边佣金率（如 `0.0003`） |
 | `backtest.slippage` | 单边滑点（如 `0.0001`） |
 | `model.type` | `random_forest`、`xgboost` 或 `ensemble`（RF+XGB 概率平均） |
@@ -143,7 +145,7 @@ pytest -q
 
 ## 相关仓库
 
-- [a-share-multifactor](../a-share-multifactor) — 多因子选股
-- [currency-converter](../currency-converter) — 辅助工具
-- [quant-research-notes](../quant-research-notes) — 学习路线图
+- [a-share-multifactor](https://github.com/PureSaber/a-share-multifactor) — 多因子选股
+- [currency-converter](https://github.com/PureSaber/currency-converter) — 辅助工具
+- [quant-research-notes](https://github.com/PureSaber/quant-research-notes) — 学习路线图
 
